@@ -374,6 +374,22 @@ fn race_acquire_close() {
 }
 
 #[test]
+fn race_add_permits_close() {
+    mc::run(|| {
+        let sema = Arc::new(Semaphore::new(0));
+
+        let t = {
+            let sema = sema.clone();
+            thread::spawn(move || sema.add_permits(1))
+        };
+
+        assert!(sema.close());
+        t.join().unwrap();
+        assert_eq!(sema.num_permits(), 1);
+    });
+}
+
+#[test]
 fn acquire_batch_and_close() {
     const N_THREADS: usize = 2;
     const N_PERMITS: usize = 10;

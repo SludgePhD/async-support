@@ -498,12 +498,9 @@ impl Semaphore {
                 // Out of waiters we could wake. Increment the free permit count instead.
                 loop {
                     let state = self.state.load(Ordering::Acquire);
-                    if state & STATE_CLOSED != 0 {
-                        return;
-                    }
 
                     let new_state = state + remaining_permits;
-                    assert!(new_state <= Self::MAX_PERMITS);
+                    assert!((new_state & !STATE_CLOSED) <= Self::MAX_PERMITS);
                     let res = self.state.compare_exchange(
                         state,
                         new_state,
