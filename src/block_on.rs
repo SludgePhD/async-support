@@ -219,6 +219,9 @@ impl Executor {
     ///
     /// [`Error::Timeout`] will only be returned if a custom [`Driver`] implementation is in use
     /// and its [`Driver::wait()`] implementation returns it.
+    ///
+    /// **NOTE**: [`Executor`] is **not** reentrant, and can **not** be shared between threads!
+    /// Its `block_*` methods will be changed to take `&mut self` in a future release.
     pub fn block_on<F>(&self, fut: F) -> Result<F::Output, Error>
     where
         F: Future,
@@ -230,6 +233,9 @@ impl Executor {
     ///
     /// If the future does not resolve after `timeout` has expired, this method fails with an
     /// error.
+    ///
+    /// **NOTE**: [`Executor`] is **not** reentrant, and can **not** be shared between threads!
+    /// Its `block_*` methods will be changed to take `&mut self` in a future release.
     pub fn block_for<F>(&self, timeout: Duration, fut: F) -> Result<F::Output, Error>
     where
         F: Future,
@@ -242,6 +248,9 @@ impl Executor {
     ///
     /// If the future has not resolved after the `deadline` is reached, this method fails with an
     /// error.
+    ///
+    /// **NOTE**: [`Executor`] is **not** reentrant, and can **not** be shared between threads!
+    /// Its `block_*` methods will be changed to take `&mut self` in a future release.
     pub fn block_until<F>(&self, deadline: Instant, fut: F) -> Result<F::Output, Error>
     where
         F: Future,
