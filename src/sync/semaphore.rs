@@ -737,3 +737,5 @@ impl fmt::Display for TryAcquireError {
         }
     }
 }
+
+impl core::error::Error for TryAcquireError {}
