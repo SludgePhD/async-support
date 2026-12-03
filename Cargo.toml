@@ -6,7 +6,7 @@ repository = "https://github.com/SludgePhD/async-support"
 categories = ["asynchronous"]
 keywords = ["scope", "sync", "mpmc", "channel", "semaphore"]
 edition = "2024"
-version = "0.1.0"
+version = "0.1.1"
 rust-version = "1.90"  # (keep this in sync with ci.yaml)
 
 [features]
