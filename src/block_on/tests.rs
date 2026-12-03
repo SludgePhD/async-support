@@ -248,7 +248,7 @@ fn cancellation_overrides_timeout() {
         let exec = Executor::new();
 
         let h = exec.cancellation_handle();
-        let res = exec.block_for(Duration::from_hours(1), async {
+        let res = exec.block_for(Duration::from_secs(60 * 60), async {
             assert!(h.cancel());
             pending::<()>().await
         });
