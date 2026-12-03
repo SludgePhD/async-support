@@ -461,3 +461,67 @@ fn cancellation() {
         assert_eq!(sema.num_permits(), 2, "{sema:?}");
     });
 }
+
+#[test]
+fn waker_change_acquire_success() {
+    mc::run(|| {
+        let sema = Arc::new(Semaphore::new(0));
+
+        let mut acquire = task(sema.acquire());
+        assert!(acquire.poll().is_pending());
+
+        let producer = {
+            let sema = sema.clone();
+            thread::spawn(move || sema.add_permits(1))
+        };
+
+        // Poll again with a fresh waker (the `TestTask` harness replaces the waker on
+        // every poll). If the hand-off happens after the outstanding check but before
+        // the new waker is stored, this returns `Pending` while the permit has already
+        // been handed to us, and the old waker is the only one that was notified.
+        let second_poll = acquire.poll();
+        producer.join().unwrap();
+
+        if second_poll.is_pending() {
+            // If we get here:
+            // - Other thread has added the permit (since we joined it)
+            // - `acquire` future has not managed to acquire it yet
+            // In this case, the `acquire` task *must* have been woken by the other thread, so
+            // that it will be polled again.
+            assert!(acquire.was_woken());
+            assert_eq!(acquire.poll().unwrap_ready().unwrap().num_permits(), 1);
+        }
+    });
+}
+
+#[test]
+fn waker_change_acquire_closed() {
+    mc::run(|| {
+        let sema = Arc::new(Semaphore::new(0));
+
+        let mut acquire = task(sema.acquire());
+        assert!(acquire.poll().is_pending());
+
+        let producer = {
+            let sema = sema.clone();
+            thread::spawn(move || assert!(sema.close()))
+        };
+
+        // Poll again with a fresh waker (the `TestTask` harness replaces the waker on
+        // every poll). If the hand-off happens after the outstanding check but before
+        // the new waker is stored, this returns `Pending` while the permit has already
+        // been handed to us, and the old waker is the only one that was notified.
+        let second_poll = acquire.poll();
+        producer.join().unwrap();
+
+        if second_poll.is_pending() {
+            // If we get here:
+            // - Other thread has added the permit (since we joined it)
+            // - `acquire` future has not managed to acquire it yet
+            // In this case, the `acquire` task *must* have been woken by the other thread, so
+            // that it will be polled again.
+            assert!(acquire.was_woken());
+            acquire.poll().unwrap_ready().unwrap_err();
+        }
+    });
+}

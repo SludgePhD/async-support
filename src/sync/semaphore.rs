@@ -290,6 +290,8 @@ impl Semaphore {
                     Poll::Pending
                 }
                 WaiterState::Waiting(mut waiting) => {
+                    waiting.waiter.waker.set(cx.waker());
+
                     let state = self.state.load(Ordering::Acquire);
                     if state & STATE_CLOSED != 0 {
                         return Poll::Ready(Err(AcquireError));
@@ -311,7 +313,6 @@ impl Semaphore {
                             count: requested_permits,
                         }))
                     } else {
-                        waiting.waiter.waker.set(cx.waker());
                         waiter_state = WaiterState::Waiting(waiting);
                         Poll::Pending
                     }
