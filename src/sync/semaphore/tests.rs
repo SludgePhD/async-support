@@ -5,8 +5,10 @@ use cov_mark::{check, check_count};
 
 use crate::libstd::{atomic::AtomicUsize, *};
 use crate::sync::semaphore::{Semaphore, TryAcquireError};
-use crate::test::PollExt;
-use crate::{block_on, mc, test::task};
+use crate::{
+    block_on, mc,
+    test::{InlineWaker, PollExt, task},
+};
 
 #[test]
 fn single_permit() {
@@ -523,5 +525,48 @@ fn waker_change_acquire_closed() {
             assert!(acquire.was_woken());
             acquire.poll().unwrap_ready().unwrap_err();
         }
+    });
+}
+
+/// Regression test: the waker must not be invoked while the waiter list is locked.
+///
+/// [`InlineWaker`] polls and then drops its future inline, which drops the future's list entry.
+/// The entry's destructor locks the list, so waking it under the list lock deadlocks.
+#[test]
+fn inline_waker_add_permits() {
+    mc::run(|| {
+        let sema = Arc::new(Semaphore::new(0));
+        let inline = InlineWaker::install({
+            let sema = sema.clone();
+            async move {
+                let permit = sema.acquire_owned().await.unwrap();
+                drop(permit);
+            }
+        });
+
+        assert!(!inline.was_woken());
+        sema.add_permits(1);
+        assert!(inline.was_woken());
+
+        // The inline task dropped its (owned) permit again.
+        assert_eq!(sema.num_permits(), 1);
+    });
+}
+
+/// Regression test for `Semaphore::close`: see [`inline_waker_add_permits`].
+#[test]
+fn inline_waker_close() {
+    mc::run(|| {
+        let sema = Arc::new(Semaphore::new(0));
+        let inline = InlineWaker::install({
+            let sema = sema.clone();
+            async move {
+                sema.acquire_owned().await.unwrap_err();
+            }
+        });
+
+        assert!(!inline.was_woken());
+        assert!(sema.close());
+        assert!(inline.was_woken());
     });
 }

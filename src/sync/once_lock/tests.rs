@@ -5,7 +5,7 @@ use crate::{
     mc,
     sync::OnceLock,
     task::yield_now,
-    test::{PollExt, task},
+    test::{InlineWaker, PollExt, task},
 };
 
 #[test]
@@ -223,6 +223,29 @@ fn panic() {
 
         task(lock.set(123)).block().unwrap();
 
+        assert_eq!(lock.get(), Some(&123));
+    });
+}
+
+/// Regression test: initializing the `OnceLock` must not wake waiters while the waiter list is
+/// locked.
+///
+/// [`InlineWaker`] polls and then drops its future inline, which drops the future's list entry.
+/// The entry's destructor locks the list, so waking it under the list lock deadlocks.
+#[test]
+fn inline_waker_mark_initialized() {
+    mc::run(|| {
+        let lock = Arc::new(OnceLock::<u8>::new());
+        let inline = InlineWaker::install({
+            let lock = lock.clone();
+            async move {
+                lock.wait().await;
+            }
+        });
+        assert!(!inline.was_woken());
+
+        task(lock.set(123)).poll().unwrap_ready().unwrap();
+        assert!(inline.was_woken());
         assert_eq!(lock.get(), Some(&123));
     });
 }

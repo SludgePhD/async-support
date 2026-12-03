@@ -5,7 +5,7 @@ use core::{
     task::{Context, Poll, Waker},
     time::Duration,
 };
-use std::task::Wake;
+use std::{sync::atomic::Ordering, task::Wake};
 
 use crate::libstd::*;
 
@@ -124,6 +124,73 @@ impl Wake for TestWaker {
         let mut guard = self.mtx.lock().unwrap();
         *guard = true;
         self.condvar.notify_one();
+    }
+}
+
+/// A [`Waker`] that polls and drops its future inline when woken.
+///
+/// This is used to test that wakers are not invoked while internal locks are held: if a task
+/// that is woken while such a lock is held drops its future inline, the future's intrusive list
+/// entry would try to take the same lock again and deadlock.
+pub(crate) struct InlineWaker {
+    future: Mutex<Option<Pin<Box<dyn Future<Output = ()> + Send>>>>,
+    woken: atomic::AtomicBool,
+}
+
+impl InlineWaker {
+    /// Installs `future` into a new [`InlineWaker`] and polls it once to register the waker.
+    ///
+    /// The future must be pending on its first poll.
+    pub(crate) fn install(
+        future: impl Future<Output = ()> + Send + 'static,
+    ) -> std::sync::Arc<Self> {
+        let this = std::sync::Arc::new(Self {
+            future: Mutex::new(None),
+            woken: atomic::AtomicBool::new(false),
+        });
+
+        let mut future = Box::pin(future);
+        {
+            let waker = Waker::from(this.clone());
+            let mut cx = Context::from_waker(&waker);
+            assert!(
+                future.as_mut().poll(&mut cx).is_pending(),
+                "`InlineWaker` future completed on its first poll"
+            );
+        }
+        *this.future.lock().unwrap() = Some(future);
+        this
+    }
+
+    /// Returns whether the future was woken and polled to completion.
+    pub(crate) fn was_woken(&self) -> bool {
+        self.woken.load(Ordering::Acquire)
+    }
+}
+
+impl Wake for InlineWaker {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &std::sync::Arc<Self>) {
+        // Take the future out of `self` before polling it, so reentrant wake calls are no-ops and
+        // dropping the completed future happens outside of any lock that `self` might guard.
+        let Some(mut future) = self.future.lock().unwrap().take() else {
+            return;
+        };
+
+        let waker = Waker::from(self.clone());
+        let mut cx = Context::from_waker(&waker);
+        assert!(
+            future.as_mut().poll(&mut cx).is_ready(),
+            "`InlineWaker` future did not complete when woken"
+        );
+        self.woken.store(true, Ordering::Release);
+
+        // Drop the future inline. If the code that called `wake` held an internal lock that the
+        // future's list entry needs, this would deadlock.
+        drop(future);
     }
 }
 

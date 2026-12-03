@@ -144,6 +144,10 @@ impl<'l, T> LockedList<'l, T> {
 
     /// Removes the first entry in the list, and invokes `f` with its data.
     ///
+    /// Note that `f` is invoked while the list is locked. It must not run code that could try to
+    /// lock the same list again (for example by waking a task that drops a future containing an
+    /// entry of this list), as that would deadlock.
+    ///
     /// Returns [`Some`] if an entry was popped, [`None`] if the list was empty.
     pub(crate) fn with_pop_front<R>(&mut self, f: impl FnOnce(&T) -> R) -> Option<R> {
         let node = self.list.head?;
@@ -369,6 +373,9 @@ impl<T> IntrusiveList<T> {
     }
 
     /// Removes all entries from the list and invokes `f` with them.
+    ///
+    /// Note that `f` is invoked while the list is locked. It must not run code that could try to
+    /// lock the list again (see [`LockedList::with_pop_front()`]).
     pub(crate) fn for_each(&self, f: impl FnMut(&T)) {
         // FIXME: don't allocate a list here
         // (doing this runs into some loom bugs that cause test failures,

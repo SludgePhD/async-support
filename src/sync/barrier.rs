@@ -82,10 +82,18 @@ impl Barrier {
         // The final call to `wait` is declared leader, and is responsible for waking up every other
         // waiter.
         let is_leader = old_count == self.capacity.get() - 1;
+        let mut wakers = Vec::new();
         if is_leader {
             self.wait_count.store(0, Ordering::Relaxed);
             self.generation.fetch_add(1, Ordering::Relaxed);
-            lock.for_each(|w| w.wake());
+            lock.for_each(|w| wakers.extend(w.take()));
+        }
+        drop(lock);
+
+        // Only wake the waiters after releasing the list lock: a woken task may drop its future
+        // (and with it a list entry) inline, and dropping that entry would try to lock the list.
+        for waker in wakers {
+            waker.wake();
         }
 
         async move {

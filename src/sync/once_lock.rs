@@ -99,7 +99,15 @@ impl<T> OnceLock<T> {
 
     fn mark_initialized(&self) {
         self.sema.close();
-        self.waiters.for_each(|w| w.wake());
+
+        // `for_each` releases the list lock when it returns, so the wakers must be invoked only
+        // afterwards: a woken task may drop its future (and with it a list entry) inline, and
+        // dropping that entry would try to lock the list again.
+        let mut wakers = Vec::new();
+        self.waiters.for_each(|w| wakers.extend(w.take()));
+        for waker in wakers {
+            waker.wake();
+        }
     }
 
     /// Blocks the calling thread until the [`OnceLock`] is initialized, returning a reference to

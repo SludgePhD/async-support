@@ -422,7 +422,15 @@ impl Semaphore {
         let prev_state = self.state.fetch_or(STATE_CLOSED, Ordering::AcqRel);
         let did_close = prev_state & STATE_CLOSED == 0;
 
-        self.permit_waiters.for_each(|w| w.waker.wake());
+        // `for_each` releases the list lock when it returns, so the wakers must be invoked only
+        // afterwards: a woken task may drop its future (and with it a list entry) inline, and
+        // dropping that entry would try to lock the list again.
+        let mut wakers = Vec::new();
+        self.permit_waiters
+            .for_each(|w| wakers.extend(w.waker.take()));
+        for waker in wakers {
+            waker.wake();
+        }
 
         did_close
     }
@@ -472,6 +480,7 @@ impl Semaphore {
 
         // Slow path. Acquire the waiter lock.
         let mut waiters = self.permit_waiters.lock();
+        let mut wakers = Vec::new();
 
         let mut remaining_permits = n;
         while remaining_permits > 0 {
@@ -491,8 +500,10 @@ impl Semaphore {
                 remaining_permits -= handed_over;
 
                 if new <= 0 {
-                    // Ready to go.
-                    waiters.with_pop_front(|w| w.waker.wake());
+                    // Ready to go. Take the waker now, but don't invoke it yet: the woken task
+                    // may drop its future (and with it a list entry) inline, which would try to
+                    // lock the list again.
+                    wakers.extend(waiters.with_pop_front(|w| w.waker.take()).flatten());
                     hit!(sema_wake_waiter);
                 }
             } else {
@@ -510,10 +521,19 @@ impl Semaphore {
                     );
                     if res.is_ok() {
                         hit!(increment_free_permit_count);
-                        return;
+                        // We are done adding permits, so stop the outer loop. The wakers are
+                        // invoked below, after the list lock has been released.
+                        remaining_permits = 0;
+                        break;
                     }
                 }
             }
+        }
+
+        // Release the list lock before invoking the wakers (see above).
+        drop(waiters);
+        for waker in wakers {
+            waker.wake();
         }
     }
 }

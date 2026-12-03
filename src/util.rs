@@ -42,14 +42,19 @@ impl AtomicWaker {
 
     /// Removes and wakes the contained [`Waker`], if any.
     pub(crate) fn wake(&self) {
-        let w = self
-            .waker
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(waker) = w {
+        if let Some(waker) = self.take() {
             waker.wake();
         }
+    }
+
+    /// Removes and returns the contained [`Waker`], if any, without waking it.
+    ///
+    /// This can be used to defer waking until after other locks have been released.
+    pub(crate) fn take(&self) -> Option<Waker> {
+        self.waker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 }
 

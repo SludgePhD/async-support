@@ -2,7 +2,7 @@ use crate::{
     libstd::*,
     mc,
     sync::Barrier,
-    test::{PollExt, task},
+    test::{InlineWaker, PollExt, task},
 };
 
 #[test]
@@ -130,4 +130,28 @@ fn barrier_race3() {
             res1.is_leader() as usize + res2.is_leader() as usize + res3.is_leader() as usize;
         assert_eq!(leaders, 1);
     })
+}
+
+/// Regression test: the barrier leader must not wake the other waiters while the waiter list is
+/// locked.
+///
+/// [`InlineWaker`] polls and then drops its future inline, which drops the future's list entry.
+/// The entry's destructor locks the list, so waking it under the list lock deadlocks.
+#[test]
+fn inline_waker_leader() {
+    mc::run(|| {
+        let b = Arc::new(Barrier::new(2));
+        let inline = InlineWaker::install({
+            let b = b.clone();
+            async move {
+                b.wait().await;
+            }
+        });
+        assert!(!inline.was_woken());
+
+        // The second call to `wait` is the leader, and wakes the inline task.
+        let mut leader = task(b.wait());
+        assert!(inline.was_woken());
+        assert!(leader.poll().unwrap_ready().is_leader());
+    });
 }
