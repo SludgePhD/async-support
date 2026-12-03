@@ -113,6 +113,7 @@ impl<T> Sender<T> {
 
         let mut slot = self.shared.slot.lock().unwrap();
         *slot = Some(value);
+        drop(slot); // `wake` is allowed to poll the future in-line, so don't hold the lock then
 
         self.shared.state.store(STATE_MESSAGE, Ordering::Release);
         self.shared.receiver.wake();
