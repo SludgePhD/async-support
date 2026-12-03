@@ -1,3 +1,5 @@
+use std::future::pending;
+
 use cov_mark::{check, check_count};
 
 use crate::{mc, task::yield_now, test::task};
@@ -156,6 +158,48 @@ fn subtask_cancel_suspended() {
                 yield_now().await; // polls the task once, hitting the coverage mark
                 assert!(!h.is_finished());
                 assert_eq!(h.cancel().await, None);
+            });
+            mux.run().await;
+        })
+        .block();
+    });
+}
+
+#[test]
+fn subtask_cancel_waits_for_cleanup() {
+    mc::run(|| {
+        task(async {
+            let mut mux = Mux::new();
+            let spawner = mux.spawner();
+            mux.spawner().spawn(async move {
+                let (sender, recv) = oneshot::channel::<()>();
+                let h = spawner.spawn(async move {
+                    // Drops `sender` when cancelled.
+                    let _guard = sender;
+                    pending::<()>().await;
+                });
+
+                yield_now().await; // spawn the task
+                yield_now().await; // poll the victim once, so that it suspends
+                assert!(!h.is_finished());
+                assert_eq!(recv.try_recv(), Err(TryRecvError::Empty));
+
+                // Wake ourselves without yielding.
+                // This enqueues our runnable entry in the `Mux` *before* the cancellation
+                // request below, and leaves us marked awake, so if `cancel()` just uses
+                // `yield_now()` once it will not enqueue us a second time.
+                poll_fn(|cx| {
+                    cx.waker().wake_by_ref();
+                    Poll::Ready(())
+                })
+                .await;
+
+                let cancel = h.cancel();
+                assert_eq!(cancel.await, None);
+
+                // `cancel()` must not resolve before the victim was removed from the `Mux`,
+                // which drops its future and thereby `_guard`.
+                assert_eq!(recv.try_recv(), Err(TryRecvError::Disconnected));
             });
             mux.run().await;
         })

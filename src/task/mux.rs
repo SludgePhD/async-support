@@ -19,7 +19,6 @@ use crate::{
         atomic::{AtomicU8, AtomicU64},
     },
     sync::oneshot::{self, TryRecvError},
-    task::yield_now,
     util::AtomicWaker,
 };
 
@@ -301,8 +300,11 @@ impl<R> JoinHandle<R> {
         }
 
         async move {
-            yield_now().await;
-            self.recv.try_recv().ok()
+            // Wait until the task either completes or is dropped by the mux (closing the channel).
+            match self.recv.recv().await {
+                Ok(r) => Some(r),
+                Err(oneshot::RecvError) => None,
+            }
         }
     }
 }
