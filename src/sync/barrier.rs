@@ -2,7 +2,7 @@
 mod tests;
 
 use core::{future::poll_fn, sync::atomic::Ordering, task::Poll};
-use std::num::NonZero;
+use std::{mem, num::NonZero};
 
 use crate::{
     block_on, intrusive_list::IntrusiveList, libstd::atomic::AtomicUsize, util::AtomicWaker,
@@ -52,8 +52,7 @@ impl Barrier {
     /// Waits for the barrier to be signaled.
     ///
     /// The returned future resolves to a [`BarrierWaitResult`], whose [`is_leader()`] method
-    /// will return `true` for exactly one of the [`Barrier::wait()`] futures waiting on the
-    /// same [`Barrier`].
+    /// will return `true` for exactly one of the calls to [`Barrier::wait()`].
     ///
     /// Once this future resolves, the [`Barrier`] is reset and can be reused.
     ///
@@ -91,12 +90,27 @@ impl Barrier {
 
         async move {
             list_entry!(waiter);
-            let mut waiter = Some(waiter);
+
+            enum State<'a, W> {
+                New(W),
+                Waiting(&'a AtomicWaker),
+                Invalid,
+            }
+            let mut state = State::New(waiter);
 
             poll_fn(|cx| {
-                if let Some(waiter) = waiter.take() {
-                    self.waiters
-                        .push_back(waiter, AtomicWaker::new(cx.waker().clone()));
+                match mem::replace(&mut state, State::Invalid) {
+                    State::New(waiter) => {
+                        state = State::Waiting(
+                            self.waiters
+                                .push_back(waiter, AtomicWaker::new(cx.waker().clone())),
+                        );
+                    }
+                    State::Waiting(atomic_waker) => {
+                        atomic_waker.set(cx.waker());
+                        state = State::Waiting(atomic_waker);
+                    }
+                    State::Invalid => unreachable!(),
                 }
 
                 if self.generation.load(Ordering::Relaxed) != old_gen {

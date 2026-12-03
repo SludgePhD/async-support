@@ -70,12 +70,12 @@ impl<T> OnceLock<T> {
         enum State<'a, E> {
             New(E),
             Waiting(&'a AtomicWaker),
-            Complete,
+            Invalid,
         }
 
         let mut state = State::New(entry);
         poll_fn(|cx| {
-            match mem::replace(&mut state, State::Complete) {
+            match mem::replace(&mut state, State::Invalid) {
                 State::New(entry) => {
                     let waker = self
                         .waiters
@@ -86,7 +86,7 @@ impl<T> OnceLock<T> {
                     waker.set(cx.waker());
                     state = State::Waiting(waker);
                 }
-                State::Complete => unreachable!(),
+                State::Invalid => unreachable!(),
             }
 
             match self.get() {

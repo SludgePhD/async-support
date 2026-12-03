@@ -34,6 +34,7 @@ fn smoke() {
         for _ in 0..5 {
             let mut t1 = task(b.wait());
             assert!(t1.poll().is_pending());
+            assert!(t1.poll().is_pending());
 
             let mut t2 = task(b.wait());
             assert!(!t1.was_woken());

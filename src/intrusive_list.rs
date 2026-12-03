@@ -159,6 +159,7 @@ impl<'l, T> LockedList<'l, T> {
         }
     }
 
+    /// Removes all entries from the list and invokes `f` with them.
     pub(crate) fn for_each(&mut self, mut f: impl FnMut(&T)) {
         while self.with_pop_front(&mut f).is_some() {}
     }
