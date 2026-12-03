@@ -173,11 +173,19 @@ fn cancellation_state() {
             let exec = Executor::new();
             assert!(exec.cancel());
             assert!(!exec.cancel());
+            assert_eq!(exec.block_on(ready(())), Err(Error::Cancelled));
+            assert!(exec.cancel());
+            assert_eq!(exec.block_on(ready(())), Err(Error::Cancelled));
+            assert_eq!(exec.block_on(ready(())), Ok(()));
         }
         {
             let exec = Executor::new();
             assert!(exec.cancel());
             assert!(!exec.cancel());
+            assert_eq!(exec.block_on(ready(())), Err(Error::Cancelled));
+            assert!(exec.cancel());
+            assert_eq!(exec.block_on(ready(())), Err(Error::Cancelled));
+            assert_eq!(exec.block_on(ready(())), Ok(()));
         }
     });
 }
@@ -228,6 +236,44 @@ fn cancellation_race_busy() {
         assert_eq!(res, Err(Error::Cancelled));
 
         h.join().unwrap();
+
+        // Cancellation flag should be cleared for future calls to `block_on`.
+        exec.block_on(ready(())).unwrap();
+    });
+}
+
+#[test]
+fn cancellation_overrides_timeout() {
+    mc::run(|| {
+        let exec = Executor::new();
+
+        let h = exec.cancellation_handle();
+        let res = exec.block_for(Duration::from_hours(1), async {
+            assert!(h.cancel());
+            pending::<()>().await
+        });
+        assert_eq!(res, Err(Error::Cancelled));
+    });
+}
+
+#[test]
+fn cancellation_resets_after_poll_ready() {
+    mc::run(|| {
+        let exec = Executor::new();
+
+        let h = exec.cancellation_handle();
+        let res = exec.block_on(async {
+            // If a cancellation request arrives with the future's last poll (which yields
+            // `Poll::Ready`), the executor should reset the cancellation flag.
+            assert!(h.cancel());
+        });
+        // We deliberately ignore cancellation requests here (and don't return `Error::Cancelled`)
+        // to ensure that a future that was polled to completion will return the produced value to
+        // the caller.
+        assert_eq!(res, Ok(()));
+
+        // The cancellation flag should have been cleared.
+        assert_eq!(exec.block_on(ready(())), Ok(()));
     });
 }
 

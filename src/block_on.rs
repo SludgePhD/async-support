@@ -266,7 +266,14 @@ impl Executor {
             }
 
             match fut.as_mut().poll(&mut cx) {
-                Poll::Ready(value) => return Ok(value),
+                Poll::Ready(value) => {
+                    // Clear the cancellation flag if set.
+                    self.inner
+                        .state
+                        .fetch_and(!(FLAG_WOKEN | FLAG_CANCELLED), Ordering::Acquire);
+
+                    return Ok(value);
+                }
                 Poll::Pending => {
                     let timeout = match deadline {
                         Some(t) => {
@@ -303,10 +310,7 @@ impl fmt::Debug for CancellationHandle {
 impl CancellationHandle {
     /// Requests cancellation of the task.
     ///
-    /// This will unblock a thread currently calling [`Executor::block_on()`].
-    ///
-    /// Returns `true` if a cancellation request was submitted, and `false` if cancellation was
-    /// already requested earlier.
+    /// This work just like [`Executor::cancel()`]. Refer to that method for documentation.
     pub fn cancel(&self) -> bool {
         self.inner.cancel()
     }
