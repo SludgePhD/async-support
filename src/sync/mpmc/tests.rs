@@ -278,7 +278,7 @@ fn disconnect() {
 }
 
 #[test]
-fn disconnect_empty() {
+fn eof_on_disconnect_empty() {
     for ch in [|| mpmc::bounded::<()>(4), mpmc::unbounded] {
         mc::run(move || {
             let (_sender, recv) = ch();
@@ -288,7 +288,7 @@ fn disconnect_empty() {
 
             {
                 // Disconnecting an empty channel should wake up all receive futures.
-                cov_mark::check!(mpsc_eof_on_disconnect);
+                cov_mark::check!(mpmc_eof_on_disconnect);
                 assert!(recv.disconnect());
             }
 
@@ -299,27 +299,95 @@ fn disconnect_empty() {
 }
 
 #[test]
-fn disconnect_permit_drop() {
+fn eof_on_permit_drop() {
     for ch in [|| mpmc::bounded::<()>(4), mpmc::unbounded] {
         mc::run(move || {
-            check_count!(mpsc_eof_on_disconnect, 0);
+            check_count!(mpmc_eof_on_disconnect, 0);
             check_count!(mpmc_eof_on_recv, 0);
 
             let (sender, recv) = ch();
 
             let p = sender.try_reserve().unwrap();
-            recv.disconnect();
+            assert!(recv.disconnect());
 
             assert_eq!(recv.try_recv(), Err(TryRecvError::Empty));
             let mut t = task(recv.recv());
             assert_eq!(t.poll(), Poll::Pending);
             {
+                // Dropping the permit should wake the receiving task, which fails with an error.
                 check!(mpmc_eof_on_permit_drop);
                 drop(p);
                 assert!(t.was_woken());
+                assert_eq!(t.poll(), Poll::Ready(Err(RecvError)));
             }
         });
     }
+}
+
+#[test]
+fn eof_after_reserve_error() {
+    mc::run(|| {
+        let (sender, recv) = mpmc::bounded::<u8>(1);
+        sender.try_send(0).unwrap();
+
+        let mut reserve = task(sender.reserve());
+        assert!(reserve.poll().is_pending());
+
+        // `recv()` will assign a semaphore permit to the waiting `reserve()` future.
+        assert_eq!(task(recv.recv()).poll().unwrap_ready(), Ok(0));
+        assert!(recv.disconnect());
+
+        {
+            check!(mpmc_eof_on_reserve_drop);
+            // The reservation observes the disconnect and fails.
+            reserve.poll().unwrap_ready().unwrap_err();
+        }
+
+        assert_eq!(task(recv.recv()).poll(), Poll::Ready(Err(RecvError)));
+    });
+}
+
+#[test]
+fn eof_after_cancelled_reserve() {
+    mc::run(|| {
+        let (sender, recv) = mpmc::bounded::<u8>(1);
+        sender.try_send(0).unwrap();
+
+        let mut reserve = task(sender.reserve());
+        assert!(reserve.poll().is_pending());
+
+        assert_eq!(task(recv.recv()).poll().unwrap_ready(), Ok(0));
+        assert!(recv.disconnect());
+
+        {
+            // Cancellation of the reserve future will also signal EOF.
+            check!(mpmc_eof_on_reserve_drop);
+            drop(reserve);
+        }
+
+        assert_eq!(task(recv.recv()).poll(), Poll::Ready(Err(RecvError)));
+    });
+}
+
+#[test]
+fn eof_concurrent_receivers() {
+    mc::builder().preemption_bound(4).run(|| {
+        let (sender, recv) = mpmc::bounded(2);
+        sender.try_send(0).unwrap();
+        sender.try_send(1).unwrap();
+        drop(sender);
+
+        let h = {
+            let recv = recv.clone();
+            thread::spawn(move || task(recv.recv()).block())
+        };
+
+        task(recv.recv()).block().unwrap();
+        h.join().unwrap().unwrap();
+
+        // Successful reception of the last item in a disconnected channel should signal EOF.
+        assert_eq!(recv.try_recv(), Err(TryRecvError::Disconnected));
+    });
 }
 
 #[test]

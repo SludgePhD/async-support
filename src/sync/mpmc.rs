@@ -158,6 +158,27 @@ impl<T> Shared<T> {
     fn is_disconnected(&self) -> bool {
         self.sema_send.is_closed()
     }
+
+    /// When appropriate, signals the end of the stream to all receivers.
+    ///
+    /// Returns `true` if this call did signal EOF.
+    fn maybe_signal_eof(&self) -> bool {
+        if !self.is_disconnected() || self.has_outstanding_permits() {
+            return false;
+        }
+        // The permit count is checked *before* locking the queue: while it reports an outstanding
+        // send, no item can be missed; once it reports none, `sema_send` being closed guarantees
+        // that no further item can be pushed, so this emptiness check is authoritative.
+        //
+        // The lock guard has to be dropped before `close()` wakes the waiting receivers, so
+        // unwrap the result into a local first.
+        let is_empty = self.lock().is_empty();
+        if is_empty {
+            self.sema_recv.close()
+        } else {
+            false
+        }
+    }
 }
 
 /// The sending half of a channel.
@@ -227,6 +248,18 @@ impl<T> Sender<T> {
     ///
     /// This method is *cancellation-safe* and *join-safe*.
     pub async fn reserve(&self) -> Result<Permit<'_, T>, SendError<()>> {
+        struct EofGuard<'a, T>(&'a Shared<T>);
+
+        impl<'a, T> Drop for EofGuard<'a, T> {
+            fn drop(&mut self) {
+                if self.0.maybe_signal_eof() {
+                    hit!(mpmc_eof_on_reserve_drop);
+                }
+            }
+        }
+
+        let _guard = EofGuard(&self.shared);
+
         match self.shared.sema_send.acquire().await {
             Ok(permit) => Ok(Permit {
                 permit: Some(permit),
@@ -309,12 +342,8 @@ impl<'a, T> Drop for Permit<'a, T> {
             // If this was the last outstanding permit, and the channel has been disconnected,
             // we need to wake up any waiting receivers.
             let shared = &self.sender.shared;
-            if shared.is_disconnected()
-                && !shared.has_outstanding_permits()
-                && shared.lock().is_empty()
-            {
+            if shared.maybe_signal_eof() {
                 hit!(mpmc_eof_on_permit_drop);
-                shared.sema_recv.close();
             }
         }
     }
@@ -403,7 +432,6 @@ impl<T> Receiver<T> {
         let item = lock
             .pop_front()
             .expect("have recv permit, but queue is empty");
-        let is_empty = lock.is_empty();
         drop(lock);
 
         if self.shared.is_bounded() {
@@ -411,10 +439,7 @@ impl<T> Receiver<T> {
             // item can be sent. This will wake up a sender if one is waiting.
             self.shared.sema_send.add_permits(1);
         }
-        if is_empty && self.is_disconnected() && !self.shared.has_outstanding_permits() {
-            // There are no senders, we just emptied the queue, and there are no outstanding `Permit`s.
-            // Close the receiver semaphore to notify every receiver of the end of the stream.
-            self.shared.sema_recv.close();
+        if self.shared.maybe_signal_eof() {
             hit!(mpmc_eof_on_recv);
         }
         item
@@ -471,9 +496,8 @@ shared! {
     #[doc(alias = "close")]
     pub fn disconnect(&self) -> bool {
         let disconnected = self.shared.sema_send.close();
-        if disconnected && !self.shared.has_outstanding_permits() && self.shared.lock().is_empty() {
-            hit!(mpsc_eof_on_disconnect);
-            self.shared.sema_recv.close();
+        if disconnected && self.shared.maybe_signal_eof() {
+            hit!(mpmc_eof_on_disconnect);
         }
         disconnected
     }
@@ -485,9 +509,13 @@ shared! {
     /// explicitly.
     ///
     /// A disconnected channel does not allow any more messages to be sent into it.
-    /// Calls to [`Sender::send()`] will fail with an error if the channel is disconnected.
-    /// Once the channel buffer is empty, [`Receiver::recv()`] will also fail with an error,
-    /// indicating the end of the channel.
+    /// Calls to [`Sender::send()`] and [`Sender::reserve()`] will fail with an error
+    /// if the channel is disconnected.
+    ///
+    /// Existing [`Permit`]s can still be used to send a message into the channel.
+    ///
+    /// Once the channel buffer is empty, and there are no more outstanding [`Permit`]s,
+    /// [`Receiver::recv()`] will also fail with an error, indicating the end of the channel.
     #[doc(alias = "is_closed")]
     pub fn is_disconnected(&self) -> bool {
         self.shared.is_disconnected()
