@@ -133,6 +133,12 @@ impl<T> OnceLock<T> {
 
     /// Returns a reference to the cell, initializing it with `f` if needed.
     ///
+    /// # Panics
+    ///
+    /// Like the `OnceLock` in the standard library, [`OnceLock`] does not allow reentrant calls to
+    /// this method.
+    /// Doing so will either deadlock, or panic, or otherwise misbehave.
+    ///
     /// # Examples
     ///
     /// ```
