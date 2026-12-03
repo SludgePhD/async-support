@@ -1,5 +1,5 @@
 use core::fmt;
-use std::task::Waker;
+use std::{sync::PoisonError, task::Waker};
 
 use crate::libstd;
 
@@ -33,7 +33,7 @@ impl AtomicWaker {
     }
 
     pub(crate) fn set(&self, waker: &Waker) {
-        let mut w = self.waker.lock().unwrap();
+        let mut w = self.waker.lock().unwrap_or_else(PoisonError::into_inner);
         match &mut *w {
             Some(w) => w.clone_from(waker),
             None => *w = Some(waker.clone()),
@@ -42,7 +42,12 @@ impl AtomicWaker {
 
     /// Removes and wakes the contained [`Waker`], if any.
     pub(crate) fn wake(&self) {
-        if let Some(waker) = self.waker.lock().unwrap().take() {
+        let w = self
+            .waker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(waker) = w {
             waker.wake();
         }
     }
