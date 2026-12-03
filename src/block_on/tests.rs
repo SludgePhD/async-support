@@ -298,3 +298,17 @@ fn timeout() {
         assert_eq!(res, Err(Error::Timeout), "took {d:?}");
     });
 }
+
+#[test]
+fn large_timeout() {
+    const SECS_PER_YEAR: u64 = 31556952;
+    mc::run(|| {
+        let exec = Executor::new();
+        exec.block_for(Duration::MAX, yield_now()).unwrap();
+        exec.block_until(
+            Instant::now() + Duration::new(SECS_PER_YEAR, 0),
+            yield_now(),
+        )
+        .unwrap();
+    });
+}

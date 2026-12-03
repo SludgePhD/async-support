@@ -234,7 +234,8 @@ impl Executor {
     where
         F: Future,
     {
-        self.block_impl(Some(Instant::now() + timeout), fut)
+        // If `now + timeout` overflows, we treat it as an infinite timeout.
+        self.block_impl(Instant::now().checked_add(timeout), fut)
     }
 
     /// Polls a future until a deadline is reached.
